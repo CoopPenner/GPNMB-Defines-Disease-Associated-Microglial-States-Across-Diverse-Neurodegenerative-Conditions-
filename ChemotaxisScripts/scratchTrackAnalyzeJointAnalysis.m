@@ -3,13 +3,16 @@
     % 'run_7_6_26',  'WT', '/Volumes/PC60/iMicroVids/setsPassedQC/PBS/WT_KO_PBS_7_6_26/WT/ResultsRepo'
     % 'run_7_6_26',  'KO', '/Volumes/PC60/iMicroVids/setsPassedQC/PBS/WT_KO_PBS_7_6_26/KO/ResultsRepo'
 
-addpath('/Users/pennerc/Documents/Documents - BGS-STU23-138/GitHub/GPNMB_GlobalANalysis_Updated')
+addpath('/Users/pennerc/Documents/Documents - BGS-STU23-138/GitHub/GPNMB-Defines-Disease-Associated-Microglial-States-Across-Diverse-Neurodegenerative-Conditions-/ChemotaxisScripts')
 
 
 genotypes = {'KO', 'WT'};
 
 imFreq = 5;
 treatmentPrefix = 'PBS';
+
+
+
 
 % ---- run definitions: {runID, genotype, path} ----
 runDefs = {
@@ -72,8 +75,8 @@ end
 
 hoursToPlot = 8;
 nFrames     = hoursToPlot*60/imFreq;   % 96 with imFreq=5
-ylablr        = 'In Scratch Count';
-measureAtPlay = 'scratchCount'; %scratchCount or GlobalDist
+ylablr        = 'scratchCount';
+measureAtPlay = 'scratchCount'; %scratchCount or globalDist
 rows = {};
 for ii = 1:numel(structAtPlay)
     nCells = structAtPlay(ii).TotObjects(:);
@@ -146,11 +149,28 @@ glme_adj = fitglme(modelData, ...
     'Distribution','normal','Link','identity')
 
 
+glme_rs = fitglme(modelData, ...
+    'DistNorm ~ 1 + TotCells + scratchArea + genotype*time + (1|wellPlate) + (1|vidNum) +  (1 + time|runID)', ...
+    'Distribution','normal','Link','identity')
+
+
+
+
+
+
+
 
 
 glme_adj_clamp = fitglme(modelData, ...
     'DistNormClamp ~ 1 + TotCells  + scratchArea + genotype*time +  (1|wellPlate) + (1|vidNum)', ...
     'Distribution','normal','Link','identity')
+
+
+
+glme_rs = fitglme(modelData, ...
+    'DistNormClamp ~ 1 + TotCells + scratchArea + genotype*time + (1|wellPlate)+  (1 + time|vidNum)', ...
+    'Distribution','normal','Link','identity')
+
 
 
 
@@ -316,7 +336,7 @@ genoCell   = cellstr(trajTbl.Genotype);
 
 %% single time point Plot
 %%%% ---- single time-point bar plot (clamped DistNorm) ----
-tPoint = 100;               % minutes; snaps to nearest sampled frame
+tPoint = 480;               % minutes; snaps to nearest sampled frame
 yVar   = 'DistNorm';   % 'DistNorm' for unclamped
 tVals   = unique(modelData.time);
 [~, k]  = min(abs(tVals - tPoint));
@@ -355,3 +375,119 @@ title(sprintf('t = %d min, GLME p = %.3g', tActual, pTp));
 hold off
 
 
+
+
+
+
+%%%% ---- export single time-point values for PI / Prism ----
+outFile = sprintf('%s_t%dmin.xlsx', yVar, tActual);
+rawVar  = 'DistNorm';              % unclamped column name in modelData
+clamp   = @(x) max(x, 0);          % negatives -> 0, same as plot
+if isfile(outFile), delete(outFile); end
+
+% optional per-image/video ID column, if modelData carries one
+idCands = {'fileName','FileName','videoName','vidName','file'};
+idVar   = idCands(ismember(idCands, sub.Properties.VariableNames));
+hasID   = ~isempty(idVar);
+
+hdr = {'Number','Set','Genotype','Well','Time_min', ...
+       [rawVar '_raw'], [rawVar '_clamped']};
+if hasID, hdr = [hdr(1) {'FileName'} hdr(2:end)]; end
+
+out = hdr;  n = 0;
+for ri = 1:nRun
+    sR = sub(sub.runID == runs{ri}, :);
+    for gi = 1:numel(genos)
+        sG = sortrows(sR(sR.genotype == genos{gi}, :), 'wellPlate');
+        for j = 1:height(sG)
+            n   = n + 1;
+            v   = sG.(rawVar)(j);
+            row = {n, char(string(sG.runID(j))), char(string(sG.genotype(j))), ...
+                   char(string(sG.wellPlate(j))), tActual, v, clamp(v)};
+            if hasID, row = [row(1) {char(string(sG.(idVar{1})(j)))} row(2:end)]; end
+            out(end+1, :) = row; %#ok<AGROW>
+        end
+    end
+    out(end+1, :) = cell(1, size(out, 2));   % blank separator between sets
+end
+writecell(out, outFile, 'Sheet', 'ByImage');
+
+% ---- Prism layout: one column per Set x Genotype (clamped) ----
+cols = {};  vals = {};
+for ri = 1:nRun
+    for gi = 1:numel(genos)
+        cols{end+1} = sprintf('%s_%s', runs{ri}, genos{gi}); %#ok<AGROW>
+        vals{end+1} = clamp(sub.(rawVar)(sub.runID == runs{ri} & ...
+                                         sub.genotype == genos{gi})); %#ok<AGROW>
+    end
+end
+M = NaN(max(cellfun(@numel, vals)), numel(vals));
+for c = 1:numel(vals), M(1:numel(vals{c}), c) = vals{c}; end
+writetable(array2table(M, 'VariableNames', matlab.lang.makeValidName(cols)), ...
+           outFile, 'Sheet', 'Prism_clamped');      % NaN -> blank cells
+
+fprintf('Wrote %d rows to %s\n', n, outFile);
+
+
+
+
+
+
+
+
+
+
+
+%%%% ---- reformat singleCellMetrics CSV for PI / Prism ----
+inFile  = '/Users/pennerc/Documents/Documents - BGS-STU23-138/singleCellMetrics_100uMcutoff.csv';
+[p, f]  = fileparts(inFile);
+outFile = fullfile(p, [f '_forPrism.xlsx']);
+if isfile(outFile), delete(outFile); end
+
+opts = detectImportOptions(inFile, 'Delimiter', ',', 'TextType', 'string');
+opts.VariableNamesLine = 1;
+opts.DataLines         = [2 Inf];
+opts = setvartype(opts, {'Genotype','runID','vidNum','wellPlate'}, 'string');
+T    = readtable(inFile, opts);
+head(T)   % sanity check: should show 11 named columnsmetrics = {'meanRate','NetDisplacement','TotalPath','displacementRatio','sharpTurnCount'};
+idCols  = {'runID','Genotype','vidNum','wellPlate','NucleusID','numTimePoints'};
+genos   = ["WT","KO"];
+runs    = unique(T.runID, 'stable');
+
+% ---- ByCell: sectioned by Set, blank row between sets ----
+hdr = [{'Number','Set','Genotype','Video','Well','NucleusID','numTimePoints'}, metrics];
+out = hdr;  k = 0;
+for r = 1:numel(runs)
+    for g = genos
+        sG   = T(T.runID == runs(r) & T.Genotype == g, [idCols metrics]);
+        rows = [num2cell(k + (1:height(sG))'), table2cell(sG)];
+        out  = [out; rows]; %#ok<AGROW>
+        k    = k + height(sG);
+    end
+    out(end+1, :) = cell(1, numel(hdr)); %#ok<AGROW>
+end
+writecell(out, outFile, 'Sheet', 'ByCell');
+
+% ---- per-video means ----
+G = groupsummary(T, {'runID','Genotype','vidNum'}, 'mean', metrics);
+G = renamevars(G, "mean_" + string(metrics), metrics);
+
+% ---- Prism layout: one sheet per metric, columns = Set_Genotype ----
+src = {T, 'cells'; G, 'vidMean'};
+for s = 1:size(src, 1)
+    D = src{s, 1};
+    for m = 1:numel(metrics)
+        names = {};  vals = {};
+        for r = 1:numel(runs)
+            for g = genos
+                names{end+1} = sprintf('%s_%s', runs(r), g); %#ok<AGROW>
+                vals{end+1}  = D.(metrics{m})(D.runID == runs(r) & D.Genotype == g); %#ok<AGROW>
+            end
+        end
+        M = NaN(max(cellfun(@numel, vals)), numel(vals));
+        for c = 1:numel(vals), M(1:numel(vals{c}), c) = vals{c}; end
+        writetable(array2table(M, 'VariableNames', matlab.lang.makeValidName(names)), ...
+                   outFile, 'Sheet', sprintf('%s_%s', src{s, 2}, metrics{m}));
+    end
+end
+fprintf('Wrote %d cells (%d videos) to %s\n', height(T), height(G), outFile);

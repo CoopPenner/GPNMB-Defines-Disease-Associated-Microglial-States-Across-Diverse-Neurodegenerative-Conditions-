@@ -7,10 +7,9 @@
 
 
 %% initializing relevant variables and loading video
-addpath('/Users/pennerc/Documents/Documents - BGS-STU23-138/MATLAB/GPNMB_Global_Analysis/GPNMB-Global-Analysis');
-% first upload relevant video
+addpath('/Users/pennerc/Documents/Documents - BGS-STU23-138/GitHub/GPNMB-Defines-Disease-Associated-Microglial-States-Across-Diverse-Neurodegenerative-Conditions-/ChemotaxisScripts')% first upload relevant video
 
-homePath= '/Volumes/PC60/iMicroVids/wt_ko_Ab_7_7_26/WT';
+homePath= '/Volumes/PC60/iMicroVids/setsPassedQC/PBS/wt_ko_PBS_6_6_25/KO_PBS';
 
 %/Volumes/PC60/iMicroVids/WT_KO_PBS_7_6_26/KO
 
@@ -26,11 +25,11 @@ homePath= '/Volumes/PC60/iMicroVids/wt_ko_Ab_7_7_26/WT';
         %all videos are saved in the following way Genotype_ImageType_Treatment
 % (a space) (number of video).mp4
 % so for example: KO_Scratch_aB (1).mp4   Note the space between aB and (1)
-genoTypePrefix='WT';
+genoTypePrefix='KO';
 imageTypePrefix='Scratch';
-treatmentPrefix='aB';
+treatmentPrefix='PBS';
 
-outputSuffix='7_6_26';
+outputSuffix='6_6_25';
 
 frameRate=5; %one image every 5 minutes
 
@@ -42,10 +41,14 @@ else
 end
 
 
+saveTraj=false;
+saveTot=true;
+
+
 %Mask Making factors
 minSize=125; % 125 for 10x 250 for 10x lmao this is the minimum size an object can be (some dapi debris always present)
-maxSize=700;   %original run 600 % sometimes multiple cells become clumped (as in a swarm) I just remove these
-circCut=0.33; % originally did .05 this is a cutoff for the minimum circularity of a detected object, less circular objects tend to be debris n whatnot.  
+maxSize=600;   %original run 600 % sometimes multiple cells become clumped (as in a swarm) I just remove these
+circCut=0.05; % originally did .05 this is a cutoff for the minimum circularity of a detected object, less circular objects tend to be debris n whatnot.  
 detectSensitivity=.5; % for now this is meaningless insofar as we are using OTSU's this is the sensitivity of our initial binarization step. I've found .6 is a good middle ground but decrease if there are a lot of artifactual objects
 strelRadiusSize=3; %this is the pixel radius of our structuring element. We first apply an erosion of all pixels to remove noise and then proceed with dilation procedure
 %a larger strel Radius Size will cause objects that are further apart ( 4
@@ -420,8 +423,12 @@ if ~exist([homePath,'/ResultsRepo'])
 end
 
 
+
+if saveTraj
         save([homePath,'/ResultsRepo/', genoTypePrefix,'_',imageTypePrefix,'_',treatmentPrefix,' (',num2str(vidNum),') trajectoryMetrics.mat'],'velocitySummary' )
 
+
+end      
 %%
 
         % 
@@ -477,13 +484,13 @@ end
         % legend('±1 SD', 'Mean Velocity', 'Location', 'northeast');
         %     end
         
+
+
+
         %% straightforward Scratch Assay analysis
         %this is our primary output, we don't need all the complicated
         %stuff above to get this... hope I wasn't wasting time hehe
         % number of cells present within 50 um of scratch at T0 and Tend
-        
-        
-        
         % Preallocate structures
         inScratchCount = zeros(length(frameDataCollect), 1);
         nearScratchCount = zeros(length(frameDataCollect), 1);
@@ -492,42 +499,32 @@ end
         stdDistTot= zeros(length(frameDataCollect), 1);
         scratchMet=[];
         distFromScratch = bwdist(scratchMask);  % each pixel = distance in pixels from nearest scratch pixel for base mask
-        
         for bb = 1:length(frameDataCollect)
             frameData = frameDataCollect{bb};
             objInScratch = 0;
             objNearScratch = 0;
             centroidDistHold=[];
-        
-        
             for objIdx = 1:height(frameData)
                 pixIdxs = frameData.PixelIdxList{objIdx};  % get pixel idx for this object
                 pixList = frameData.PixelList{objIdx};  % and straight pixel number
-        
                 % Get distances of this object’s pixels from scratch
                 objDistances = distFromScratch(pixIdxs);
                 centroidDistHold(objIdx)=mean(objDistances);
-        
-        
                 %  any pixel inside scratch
                 if any(scratchMask(pixIdxs))
                     objInScratch = objInScratch + 1;
                     objNearScratch = objNearScratch + 1;
-        
                 %  any pixel within the proximity threshold
                 elseif any(objDistances <= proximityThreshold)
                     objNearScratch = objNearScratch + 1;
                 end
-        
             end
-        
             inScratchCount(bb) = objInScratch;
             nearScratchCount(bb) = objNearScratch;
             totObjects(bb)=objIdx; %capturing number of identified objects per frame for normalization purposes
             avgDistTot(bb)=nanmean(centroidDistHold); % this is the average distance from the scratch for each identified nucleus
             stdDistTot(bb)=nanstd(centroidDistHold);
         end
-        
         scratchMet.inScratchCount=inScratchCount;
         scratchMet.nearScratchCount=nearScratchCount;
         scratchMet.totObjects=totObjects;
@@ -535,8 +532,57 @@ end
         scratchMet.stdDistTot=stdDistTot;
         scratchMet.scratchSize= (sum(scratchMask(:))) * pxSize^2 ;
 
+        %% Distance-from-scratch metrics banded by t0 SD cutoffs (all objects)
+        % separate block: reads frameDataCollect, distFromScratch, pxSize only;
+        % all variables prefixed 'bnd' to avoid collisions; adds fields to scratchMet
+        bndNames = {'allGlobalDist','distM2M1','distM2P1','distP0','distP1'};  % all | -2..-1SD | -2..+1SD | >mean | >+1SD
+        bndNF  = length(frameDataCollect);
+        bndNB  = numel(bndNames);
+        bndAvg = nan(bndNF,bndNB); bndStd = nan(bndNF,bndNB); bndN = zeros(bndNF,bndNB);
+        for bndF = 1:bndNF
+            bndFrame = frameDataCollect{bndF};
+            bndD = nan(height(bndFrame),1);
+            for bndO = 1:height(bndFrame)
+                bndD(bndO) = mean(distFromScratch(bndFrame.PixelIdxList{bndO}));
+            end
+            if bndF == 1   % t0 cutoffs, fixed for all frames
+                bndMu0 = mean(bndD,'omitnan');  bndSd0 = std(bndD,'omitnan');
+                bndCut = [bndMu0-2*bndSd0, bndMu0-bndSd0, bndMu0, bndMu0+bndSd0];   % [-2SD -1SD mean +1SD] (px)
+            end
+            bndMasks = { true(size(bndD)), ...
+                         bndD >= bndCut(1) & bndD <  bndCut(2), ...
+                         bndD >= bndCut(1) & bndD <= bndCut(4), ...
+                         bndD >  bndCut(3), ...
+                         bndD >  bndCut(4) };
+            for bndK = 1:bndNB
+                bndX = bndD(bndMasks{bndK});
+                bndAvg(bndF,bndK) = mean(bndX,'omitnan');
+                bndStd(bndF,bndK) = std(bndX,'omitnan');
+                bndN(bndF,bndK)   = sum(bndMasks{bndK});
+            end
+        end
+        for bndK = 1:bndNB
+            scratchMet.(bndNames{bndK})          = bndAvg(:,bndK);   % e.g. distP1
+            scratchMet.([bndNames{bndK} 'Std'])  = bndStd(:,bndK);   % e.g. distP1Std
+            scratchMet.([bndNames{bndK} 'N'])    = bndN(:,bndK);     % e.g. distP1N
+        end
+        scratchMet.t0Cutoffs_um = bndCut * pxSize;   % [-2SD -1SD mean +1SD]
 
+        if saveTot
         save([homePath,'/ResultsRepo/', genoTypePrefix,'_',imageTypePrefix,'_',treatmentPrefix,' (',num2str(vidNum),') scratchMetrics.mat' ],'scratchMet')
+        end
+        disp(array2table(bndAvg * pxSize, 'VariableNames', bndNames))   % um
+scratchMet.distM2M1
+scratchMet.distM2P1
+scratchMet.allGlobalDist
+
+
+
+
+    
+%%
+
+
 % 
 %                             figure
 %                         plot([1:length(avgDistTot)],avgDistTot );
@@ -605,24 +651,24 @@ end
                     conf=confFilter{bb};
                     jumpy=jumpFilter{bb};
                     boxedIn=areaFilter{bb};
-                
+
                 % if sum(confFilter)< sum(jumpy)
                 %     catchr=1;
                 % end
-                
+
                     if sum(jumpy)>=6 && sum(conf)>=6 && sum(boxedIn)>=6 % if at least 10 time points pass the filter
                     plot(coords(jumpy & conf &boxedIn,1), coords(jumpy& conf&boxedIn,2), '-o');  % filtered Tracks
                     end
                 end
-                
+
                 title('All Trajectories over video duration')
-                
+
            %%     
             % lets make a video of one of our trajectories being generated. 
-            
+
             viableExamp=[];
             for dd=1:length(confFilter)
-            
+
             conf = confFilter{dd};
             jumpy = jumpFilter{dd};
             boxedIn=areaFilter{dd};
@@ -630,18 +676,18 @@ end
                 if length(validFrames)>12
                 viableExamp=[viableExamp,dd];
                 end
-            
-            
+
+
             end
-            
-            
+
+
             % selected inputs
             nucleusID = 135;
             conf = confFilter{nucleusID};
             jumpy = jumpFilter{nucleusID};
             boxedIn=areaFilter{nucleusID};
-            
-            
+
+
             % Combine filters
             validFrames = find(jumpy & conf & boxedIn);
             if length(validFrames) < 12 && sum(jumpy) <12
@@ -651,36 +697,36 @@ end
             elseif length(validFrames) < 12 && sum(conf) <12
                 error(['Not enough valid timepoints for nucleus ', num2str(nucleusID), ' ambiguous characterization detected early']);
             end
-            
+
             frameRange = min(validFrames):max(validFrames);
             track = centroidCatch{nucleusID};  % Nx2 [X, Y] coordinates
-            
+
             % set up figure to animate
             figure('Name','Trajectory Playback with Filters');
             tiledlayout(1, 2);
-            
+
             % Left: All nuclei (binarized)
             ax1 = nexttile;
             title(ax1, 'All Nuclei (Binarized)');
             h1 = imshow(maskCollect{1}, 'Parent', ax1);
-            
+
             % Right: Single nucleus + trail
             ax2 = nexttile;
             title(ax2, sprintf('Nucleus %d Filtered Trajectory', nucleusID));
             h2 = imshow(false(size(maskCollect{1})), 'Parent', ax2);  % blank mask
             hold(ax2, 'on');
             trailPlot = plot(ax2, nan, nan, '.', 'Color', 'r');
-            
+
             %animate
             for frameIdx = frameRange
                 if ~(jumpy(frameIdx) && conf(frameIdx))
                     continue
                 end
-            
+
                 frameData = frameDataCollect{frameIdx};
                 thisCoord = track(frameIdx, :);
                 fullMask = maskCollect{frameIdx};
-                
+
                 % Prepare nucleus mask
                 if any(isnan(thisCoord))
                     nucleusMask = false(size(fullMask));
@@ -691,34 +737,34 @@ end
                     nucleusMask = false(size(fullMask));
                     nucleusMask(pixelIdx) = true;
                 end
-            
+
                 % left highlighted nuc 
                 rgbMask = repmat(uint8(fullMask) * 255, 1, 1, 3);  % white binary image
                 % Turn the tracked nucleus blue: [R G B]
                 rgbMask(:,:,1) = rgbMask(:,:,1) .* uint8(~nucleusMask);  % remove red
                 rgbMask(:,:,2) = rgbMask(:,:,2) .* uint8(~nucleusMask);  % remove green
                 rgbMask(:,:,3) = max(rgbMask(:,:,3), uint8(nucleusMask) * 255);  % boost blue
-            
+
                 set(h1, 'CData', rgbMask);
-            
+
                 % sing nuc only right
                 set(h2, 'CData', nucleusMask);
-            
+
                 % Update trail
                 trailCoords = track(validFrames(validFrames <= frameIdx), :);
                 validTrail = all(~isnan(trailCoords), 2);
                 trailPlot.XData = trailCoords(validTrail, 1);
                 trailPlot.YData = trailCoords(validTrail, 2);
-            
+
                 drawnow;
                 pause(0.1);
             end
-        
-        
+
+
         end
-        
+
   end        
-        
+
         
         
 
